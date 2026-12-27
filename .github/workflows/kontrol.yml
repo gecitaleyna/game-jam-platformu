@@ -22,8 +22,8 @@ jobs:
       STUDENT_EMAIL_DOMAINS: ogr.balikesir.edu.tr
       CRON_SECRET: yalnizca-test-icin-kullanilan-uzun-deger
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm audit --audit-level=high
@@ -34,6 +34,6 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with: { name: playwright-report, path: playwright-report, retention-days: 7 }

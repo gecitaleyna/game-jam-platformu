@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { expect, type Browser, type Page } from '@playwright/test'
 
@@ -26,6 +26,8 @@ export async function mailLink(email: string, part: string) {
   const dir = path.join('storage', 'mail'), key = email.replace(/[^a-z0-9]/gi, '_')
   let found: string | undefined
   await expect.poll(() => {
+    // Temiz makinede klasör ilk e-postayla oluşur.
+    if (!existsSync(dir)) return false
     for (const f of readdirSync(dir).filter((n) => n.includes(key)).sort().reverse()) {
       found = readFileSync(path.join(dir, f), 'utf8').match(new RegExp(`https?://\\S*${part}\\S*`))?.[0]
       if (found) return true
