@@ -19,7 +19,7 @@ export const loginAction = formAction(loginSchema, async ({ email, parola }) => 
 export const registerAction = formAction(registerSchema, async (input) => {
   await auth.register(input, await clientIp())
   mailSoon()
-  return { message: 'E-postana bir bağlantı gönderdik. Hesabını açmak için 24 saat içinde tıkla.' }
+  return { message: 'E-postana bir bağlantı gönderdik. Gelmesi 10 dakikayı bulabilir; gereksiz (spam) klasörüne de bak. Hesabını açmak için 24 saat içinde tıkla.' }
 })
 
 export const verifyAction = formAction(verifySchema, async ({ token, parola }) => {

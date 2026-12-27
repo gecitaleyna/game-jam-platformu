@@ -36,6 +36,18 @@ describe('kayıt ve doğrulama', () => {
     await expect(verifyEmail(await tokenFor(email), GOOD)).rejects.toMatchObject({ fields: { parola: expect.any(String) } })
     expect((await db.user.findUniqueOrThrow({ where: { email } })).status).toBe('PENDING')
   })
+
+  it('e-posta geç gelip kişi yeniden kaydolursa ilk bağlantı da son parolayla çalışır, sonra hepsi kapanır', async () => {
+    const email = mail(), SON = 'mavi-kedi-gece-9'
+    await register({ name: 'Ali Veli', email, parola: GOOD }, ip())
+    const ilk = await tokenFor(email)
+    await register({ name: 'Ali Veli', email, parola: SON }, ip())
+    const son = await tokenFor(email)
+    await expect(verifyEmail(ilk, GOOD)).rejects.toMatchObject({ fields: { parola: expect.stringContaining('en son') } })
+    await verifyEmail(ilk, SON)
+    await expect(verifyEmail(son, SON)).rejects.toThrow('geçersiz')
+    expect(await db.authToken.count({ where: { user: { email }, usedAt: null } })).toBe(0)
+  })
 })
 
 describe('oturum ve parola', () => {

@@ -64,8 +64,13 @@ const revokeAll = (tx: Tx, userId: string, exceptId?: string) =>
 
 // ── Tek kullanımlık bağlantı ──
 
+const closeTokens = (tx: Tx, userId: string, type: TokenType) =>
+  tx.authToken.updateMany({ where: { userId, type, usedAt: null }, data: { usedAt: new Date() } })
+
 export async function issueToken(tx: Tx, userId: string, type: TokenType, expiresAt = new Date(Date.now() + TOKEN_MINUTES[type] * 60_000)) {
-  await tx.authToken.updateMany({ where: { userId, type, usedAt: null }, data: { usedAt: new Date() } })
+  // Doğrulama bağlantısında eskiler açık kalır: e-posta geç gelirse kişi hangisine tıklarsa tıklasın hesabı açılır.
+  // Hepsi aynı adrese gider ve son yazılan parolayı ister; hesap açılınca verifyEmail kalanları kapatır.
+  if (type !== 'VERIFY_EMAIL') await closeTokens(tx, userId, type)
   const token = newToken()
   const row = await tx.authToken.create({
     data: { userId, type, tokenHash: sha256(token), expiresAt },
@@ -161,10 +166,11 @@ export async function verifyEmail(token: string, password: string) {
     const userId = await consumeToken(tx, token, 'VERIFY_EMAIL')
     const user = await tx.user.findUniqueOrThrow({ where: { id: userId } })
     if (!(await verifyPassword(user.passwordHash, password))) {
-      throw new AppError('INVALID', 'İşaretli alanları düzelt.', { parola: 'Parola, kayıt olurken yazdığınla aynı değil.' })
+      throw new AppError('INVALID', 'İşaretli alanları düzelt.', { parola: 'Parola, kayıt olurken yazdığınla aynı değil. Birden çok kez kaydolduysan en son yazdığın geçerli.' })
     }
     if (user.status !== 'PENDING') throw new AppError('INVALID', BAD_TOKEN)
     await tx.user.update({ where: { id: userId }, data: { status: 'ACTIVE', emailVerifiedAt: new Date() } })
+    await closeTokens(tx, userId, 'VERIFY_EMAIL')
     await audit({ actorId: userId, action: 'hesap.dogrulandi', entity: 'User', entityId: userId }, tx)
     return userId
   })
