@@ -2,6 +2,8 @@
 
 Balıkesir Üniversitesi, İleri İnternet Programlama dönem projesi. Başvurudan arşive kadar bütün süreci yönetir: başvuru ve seçim, eğitim ve yoklama, takım kurma, oyun teslimi, jüri ve halk oyu, belge, bütçe, paylaşım.
 
+**Canlı site:** https://tohum-game-jam.vercel.app
+
 Fikir: her katılımcı bir tohumdur. Açılış sayfasında kaydırdıkça tohum ekilir, kampta filizlenir, jamde çiçek açar.
 
 ## Teknolojiler
