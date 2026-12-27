@@ -1,0 +1,1870 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────── Kimlik ve yetki ─────────────
+
+enum UserStatus {
+  PENDING // e-posta doğrulanmadı
+  ACTIVE
+  DISABLED
+}
+
+/// Ziyaretçi (oturumsuz) ve başvuru sahibi (Application kaydı olan) rolleri
+/// ayrıca saklanmaz, durumdan türetilir.
+enum Role {
+  SYSTEM_ADMIN
+  ORGANIZER
+  INSTRUCTOR
+  ASSISTANT
+  JUDGE
+  PARTICIPANT
+}
+
+model User {
+  id                 String     @id @default(uuid(7)) @db.Uuid
+  email              String     @unique
+  name               String
+  passwordHash       String?
+  mustChangePassword Boolean    @default(false)
+  status             UserStatus @default(PENDING)
+  emailVerifiedAt    DateTime?  @db.Timestamptz
+  /// Kapalıysa kimse bu kişiyi paylaşımlarda etiketleyemez
+  taggable           Boolean    @default(true)
+  /// Hesap silindiğinde kişisel alanlar boşaltılır, satır yalnızca sayımlar için kalır
+  anonymizedAt       DateTime?  @db.Timestamptz
+  createdAt          DateTime   @default(now()) @db.Timestamptz
+  updatedAt          DateTime   @updatedAt @db.Timestamptz
+
+  roles               RoleAssignment[]
+  sessions            Session[]
+  tokens              AuthToken[]
+  applications        Application[]
+  files               StoredFile[]
+  decisions           CorrectionRequest[] @relation("decider")
+  reviews             Review[]
+  selections          Selection[]
+  auditLogs           AuditLog[]
+  teaching            TrainingStaff[]
+  materials           TrainingMaterial[]
+  questions           TrainingQuestion[]
+  answers             TrainingAnswer[]
+  ratings             TrainingRating[]
+  attendance          Attendance[]        @relation("attendee")
+  marked              Attendance[]        @relation("marker")
+  attChanges          AttendanceChange[]  @relation("changer")
+  attHistory          AttendanceChange[]  @relation("changed")
+  payRates            PayRate[]
+  approvals           Earning[]           @relation("approver")
+  corrected           EarningCorrection[]
+  inputs              InputEntry[]
+  teams               TeamMember[]
+  draws               TeamDraw[]
+  teamActions         TeamChange[]        @relation("teamActor")
+  teamHistory         TeamChange[]        @relation("teamMoved")
+  tasks               TeamTask[]          @relation("assignee")
+  tasksAdded          TeamTask[]          @relation("taskAuthor")
+  devlogs             Devlog[]
+  supports            SupportRequest[]    @relation("supportAuthor")
+  helps               SupportRequest[]    @relation("supportHelper")
+  supportNotes        SupportMessage[]
+  extensions          JamExtension[]
+  credits             GameCredit[]
+  versions            GameVersion[]
+  juryReviews         JuryReview[]
+  votes               Vote[]
+  announcements       Announcement[]
+  notifications       Notification[]
+  mailEdits           MailTemplate[]
+  posts               Post[]
+  postTags            PostPerson[]
+  postLikes           PostLike[]
+  comments            PostComment[]
+  reports             PostReport[]        @relation("reporter")
+  resolved            PostReport[]        @relation("resolver")
+  certificates        Certificate[]       @relation("certificateOwner")
+  certificatesIssued  Certificate[]       @relation("certificateIssuer")
+  certificatesRevoked Certificate[]       @relation("certificateRevoker")
+  budgetEntries       BudgetEntry[]
+  eventTasks          EventTask[]         @relation("eventTaskAssignee")
+  eventTasksCreated   EventTask[]         @relation("eventTaskCreator")
+}
+
+/// eventId boşsa rol sistem genelindedir (yalnızca SYSTEM_ADMIN; CHECK kısıtı var).
+model RoleAssignment {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  userId    String   @db.Uuid
+  role      Role
+  eventId   String?  @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event Event? @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  /// Göçte NULLS NOT DISTINCT olarak kurulur: eventId boşken de tekrar engellenir
+  @@unique([userId, role, eventId], map: "role_assignment_unique")
+  @@index([userId])
+  @@index([eventId, role])
+}
+
+/// Tarayıcıdaki belirtecin yalnızca SHA-256 özeti saklanır.
+model Session {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  tokenHash  String    @unique
+  userId     String    @db.Uuid
+  userAgent  String?
+  createdAt  DateTime  @default(now()) @db.Timestamptz
+  lastSeenAt DateTime  @default(now()) @db.Timestamptz
+  expiresAt  DateTime  @db.Timestamptz
+  revokedAt  DateTime? @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+enum TokenType {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+  ACTIVATE
+}
+
+/// Süreli ve tek kullanımlık bağlantılar.
+model AuthToken {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @db.Uuid
+  type      TokenType
+  tokenHash String    @unique
+  expiresAt DateTime  @db.Timestamptz
+  usedAt    DateTime? @db.Timestamptz
+  createdAt DateTime  @default(now()) @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+}
+
+model RateLimit {
+  key        String   @id
+  count      Int
+  windowEnds DateTime @db.Timestamptz
+}
+
+// ───────────── Etkinlik ─────────────
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+model Event {
+  id                String      @id @default(uuid(7)) @db.Uuid
+  slug              String      @unique
+  name              String
+  year              Int
+  summary           String
+  description       String
+  location          String
+  contactEmail      String
+  rules             String[]
+  status            EventStatus @default(DRAFT)
+  programmerQuota   Int
+  designerQuota     Int
+  applicationOpens  DateTime    @db.Timestamptz
+  applicationCloses DateTime    @db.Timestamptz
+  campStarts        DateTime    @db.Timestamptz
+  campEnds          DateTime    @db.Timestamptz
+  jamStarts         DateTime    @db.Timestamptz
+  jamEnds           DateTime    @db.Timestamptz
+  resultsAt         DateTime    @db.Timestamptz
+  /// Gönderilen başvuru için en fazla kaç düzeltme onaylanabilir
+  correctionLimit   Int         @default(1)
+  /// Kapalıysa listede ve ana sayfada görünmez, yalnızca bağlantıyla açılır
+  listed            Boolean     @default(true)
+
+  // Aday seçimi ayarları
+  priorityClasses      Int[]     @default([2, 3])
+  classBonus           Int       @default(5)
+  rejectedBonus        Int       @default(5)
+  reserveQuota         Int       @default(8)
+  confirmHours         Int       @default(72)
+  autoInvite           Boolean   @default(true)
+  selectionPublishedAt DateTime? @db.Timestamptz
+
+  // Devam koşulu
+  attendanceThreshold Int     @default(80)
+  /// Eğitim başladıktan kaç dakika sonra gelen "geç" sayılır
+  lateAfterMinutes    Int     @default(15)
+  /// Geç katılım oturumun yüzde kaçı sayılır
+  lateCredit          Int     @default(50)
+  /// Açıksa mazeretli oturum hesaba katılmaz, kapalıysa devamsızlık sayılır
+  excusedIgnored      Boolean @default(true)
+
+  // Takım ve jam kuralları
+  teamCount        Int       @default(8)
+  teamProgrammers  Int       @default(2)
+  teamDesigners    Int       @default(1)
+  /// Yaratıcı girdilerin son tarihi; boşsa kampın bitişi
+  inputsDue        DateTime? @db.Timestamptz
+  jamRules         String[]
+  /// Dolana kadar takımları yalnızca organizatör görür
+  teamsPublishedAt DateTime? @db.Timestamptz
+
+  // Jüri, halk oylaması ve sonuçlar
+  tieRule            TieRule   @default(CRITERIA)
+  /// İkisi de boşsa oylama yapılmaz
+  voteOpens          DateTime? @db.Timestamptz
+  voteCloses         DateTime? @db.Timestamptz
+  /// Sonuçlar bu an kesinleşir; herkese resultsAt gelince açılır
+  resultsFinalizedAt DateTime? @db.Timestamptz
+  /// Eksik değerlendirmeyle kesinleştirildiyse gerekçesi
+  resultsNote        String?
+  resultsAnnouncedAt DateTime? @db.Timestamptz
+
+  // İletişim ve paylaşım
+  /// Otomatik hatırlatmalar son tarihten kaç saat önce gider; 0 kapatır
+  reminderHours Int     @default(24)
+  /// Açıksa herkese açık paylaşımlar organizatör onayıyla yayınlanır
+  mediaApproval Boolean @default(true)
+
+  // Belgeler
+  /// Açıksa sonuç tarihi gelince koşulu sağlayanlara kendiliğinden verilir
+  certificatesAuto Boolean @default(true)
+
+  logoId               String?  @db.Uuid
+  coverId              String?  @db.Uuid
+  /// Renk, yazı tipi ve bölüm düzeni; src/modules/event/theme.ts ile doğrulanır.
+  /// Etkinliğin içinde durduğu için yeni etkinlik eskisinin temasını etkileyemez.
+  theme                Json
+  /// Sonuçlardan sonra kaç ay saklanacağı
+  transcriptKeepMonths Int      @default(12)
+  personalKeepMonths   Int      @default(36)
+  createdAt            DateTime @default(now()) @db.Timestamptz
+  updatedAt            DateTime @updatedAt @db.Timestamptz
+
+  roles         RoleAssignment[]
+  faqs          Faq[]
+  fields        FormField[]
+  applications  Application[]
+  files         StoredFile[]
+  auditLogs     AuditLog[]
+  logo          StoredFile?      @relation("logo", fields: [logoId], references: [id])
+  cover         StoredFile?      @relation("cover", fields: [coverId], references: [id])
+  criteria      Criterion[]
+  selections    Selection[]
+  invitations   Invitation[]
+  mails         EmailOutbox[]
+  trainings     Training[]
+  payRates      PayRate[]
+  inputTypes    InputType[]
+  teams         Team[]
+  teamDraws     TeamDraw[]
+  teamChanges   TeamChange[]
+  supports      SupportRequest[]
+  jamTheme      JamTheme?
+  extensions    JamExtension[]
+  games         Game[]
+  juryCriteria  JuryCriterion[]
+  awards        Award[]
+  results       GameResult[]
+  votes         Vote[]
+  announcements Announcement[]
+  notifications Notification[]
+  mailTemplates MailTemplate[]
+  albums        Album[]
+  posts         Post[]
+
+  certificateTemplates CertificateTemplate[]
+  certificateSigners   CertificateSigner[]
+  certificates         Certificate[]
+  sponsorTiers         SponsorTier[]
+  sponsors             Sponsor[]
+  budgetCategories     BudgetCategory[]
+  budgetEntries        BudgetEntry[]
+  workspaces           Workspace[]
+  equipment            Equipment[]
+  meals                Meal[]
+  tasks                EventTask[]
+
+  @@index([status, year])
+}
+
+model Faq {
+  id       String @id @default(uuid(7)) @db.Uuid
+  eventId  String @db.Uuid
+  question String
+  answer   String
+  position Int
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, position])
+}
+
+// ───────────── Başvuru ─────────────
+
+model Faculty {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  name        String       @unique
+  departments Department[]
+}
+
+model Department {
+  id        String  @id @default(uuid(7)) @db.Uuid
+  facultyId String  @db.Uuid
+  name      String
+  active    Boolean @default(true)
+
+  faculty      Faculty       @relation(fields: [facultyId], references: [id])
+  applications Application[]
+
+  @@unique([facultyId, name])
+}
+
+enum FieldType {
+  TEXT
+  TEXTAREA
+  URL
+  SELECT
+}
+
+/// Etkinliğe özel dinamik başvuru alanları (GitHub, portfolyo, motivasyon...).
+model FormField {
+  id       String    @id @default(uuid(7)) @db.Uuid
+  eventId  String    @db.Uuid
+  key      String
+  label    String
+  help     String?
+  type     FieldType
+  required Boolean   @default(false)
+  options  String[]
+  position Int
+  active   Boolean   @default(true)
+
+  event   Event               @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  answers ApplicationAnswer[]
+
+  @@unique([eventId, key])
+}
+
+enum ApplicationStatus {
+  DRAFT // serbestçe düzenlenir
+  SUBMITTED // kilitli
+  CORRECTION // organizatör bir kez açtı; gönderilince yeniden kilitlenir
+}
+
+enum Category {
+  PROGRAMMER
+  DESIGNER
+}
+
+model Application {
+  id                  String            @id @default(uuid(7)) @db.Uuid
+  eventId             String            @db.Uuid
+  userId              String            @db.Uuid
+  status              ApplicationStatus @default(DRAFT)
+  fullName            String?
+  studentNo           String?
+  phone               String?
+  departmentId        String?           @db.Uuid
+  classYear           Int?
+  gpa                 Decimal?          @db.Decimal(3, 2)
+  category            Category?
+  transcriptId        String?           @unique @db.Uuid
+  submittedAt         DateTime?         @db.Timestamptz
+  /// Gönderirken gösterilen aydınlatma metninin sürümü
+  noticeVersion       Int?
+  /// Saklama süresi dolunca transkript silinir
+  transcriptDeletedAt DateTime?         @db.Timestamptz
+  /// Kişisel alanlar silindi; bölüm, sınıf ve sonuç sayımlar için kalır
+  anonymizedAt        DateTime?         @db.Timestamptz
+  createdAt           DateTime          @default(now()) @db.Timestamptz
+  updatedAt           DateTime          @updatedAt @db.Timestamptz
+
+  event       Event                 @relation(fields: [eventId], references: [id])
+  user        User                  @relation(fields: [userId], references: [id])
+  department  Department?           @relation(fields: [departmentId], references: [id])
+  transcript  StoredFile?           @relation(fields: [transcriptId], references: [id])
+  answers     ApplicationAnswer[]
+  revisions   ApplicationRevision[]
+  corrections CorrectionRequest[]
+  reviews     Review[]
+  selection   Selection?
+  invitation  Invitation?
+
+  @@unique([eventId, userId])
+  @@index([eventId, status, submittedAt])
+  @@index([departmentId])
+}
+
+model ApplicationAnswer {
+  applicationId String @db.Uuid
+  fieldId       String @db.Uuid
+  value         String
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  field       FormField   @relation(fields: [fieldId], references: [id])
+
+  @@id([applicationId, fieldId])
+}
+
+/// Her gönderimin değişmez kopyası.
+model ApplicationRevision {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  applicationId String   @db.Uuid
+  number        Int
+  data          Json
+  createdAt     DateTime @default(now()) @db.Timestamptz
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@unique([applicationId, number])
+}
+
+enum CorrectionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model CorrectionRequest {
+  id            String           @id @default(uuid(7)) @db.Uuid
+  applicationId String           @db.Uuid
+  reason        String
+  status        CorrectionStatus @default(PENDING)
+  decidedById   String?          @db.Uuid
+  decisionNote  String?
+  decidedAt     DateTime?        @db.Timestamptz
+  createdAt     DateTime         @default(now()) @db.Timestamptz
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  decidedBy   User?       @relation("decider", fields: [decidedById], references: [id])
+
+  @@index([applicationId, status])
+}
+
+// ───────────── Değerlendirme ve seçim ─────────────
+
+/// Ağırlıklar yüzdedir ve toplamları 100 olmak zorundadır (servis denetler).
+model Criterion {
+  id       String  @id @default(uuid(7)) @db.Uuid
+  eventId  String  @db.Uuid
+  label    String
+  help     String?
+  weight   Int
+  position Int
+
+  event  Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  scores ReviewScore[]
+
+  @@index([eventId, position])
+}
+
+/// Bir organizatörün bir adaya verdiği bağımsız puan. Not yalnızca ekipte görünür.
+model Review {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  applicationId String   @db.Uuid
+  reviewerId    String   @db.Uuid
+  note          String?
+  createdAt     DateTime @default(now()) @db.Timestamptz
+  updatedAt     DateTime @updatedAt @db.Timestamptz
+
+  application Application   @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  reviewer    User          @relation(fields: [reviewerId], references: [id])
+  scores      ReviewScore[]
+
+  @@unique([applicationId, reviewerId])
+}
+
+model ReviewScore {
+  reviewId    String @db.Uuid
+  criterionId String @db.Uuid
+  value       Int
+
+  review    Review    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  criterion Criterion @relation(fields: [criterionId], references: [id])
+
+  @@id([reviewId, criterionId])
+}
+
+enum Outcome {
+  MAIN // asil
+  RESERVE // yedek
+  REJECTED
+}
+
+/// Liste kaydı. score ve rank, karar anındaki değerlerin kopyasıdır.
+model Selection {
+  applicationId String   @id @db.Uuid
+  eventId       String   @db.Uuid
+  category      Category
+  outcome       Outcome
+  score         Decimal  @db.Decimal(5, 2)
+  rank          Int
+  /// Elle yerleştirildiyse gerekçe zorunludur (CHECK kısıtı var)
+  manual        Boolean  @default(false)
+  reason        String?
+  decidedById   String?  @db.Uuid
+  updatedAt     DateTime @updatedAt @db.Timestamptz
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  event       Event       @relation(fields: [eventId], references: [id])
+  decidedBy   User?       @relation(fields: [decidedById], references: [id])
+
+  @@index([eventId, category, outcome, rank])
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+}
+
+/// Bekleyen (süresi dolmamış) ve onaylanan davetler kontenjandan yer tutar.
+model Invitation {
+  id            String           @id @default(uuid(7)) @db.Uuid
+  applicationId String           @unique @db.Uuid
+  eventId       String           @db.Uuid
+  category      Category
+  status        InvitationStatus @default(PENDING)
+  round         Int              @default(1)
+  expiresAt     DateTime         @db.Timestamptz
+  respondedAt   DateTime?        @db.Timestamptz
+  createdAt     DateTime         @default(now()) @db.Timestamptz
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  event       Event       @relation(fields: [eventId], references: [id])
+
+  @@index([eventId, category, status])
+}
+
+// ───────────── Eğitim kampı ─────────────
+
+enum TrainingStatus {
+  PLANNED
+  CANCELLED
+}
+
+model Training {
+  id                 String         @id @default(uuid(7)) @db.Uuid
+  eventId            String         @db.Uuid
+  title              String
+  description        String
+  location           String
+  startsAt           DateTime       @db.Timestamptz
+  endsAt             DateTime       @db.Timestamptz
+  status             TrainingStatus @default(PLANNED)
+  /// Kapalıysa devam oranına katılmaz (isteğe bağlı atölye gibi)
+  mandatory          Boolean        @default(true)
+  /// Yoklama kapanınca kaydı olmayan katılımcılar "gelmedi" yazılır ve oturum orana girer
+  attendanceClosedAt DateTime?      @db.Timestamptz
+  createdAt          DateTime       @default(now()) @db.Timestamptz
+  updatedAt          DateTime       @updatedAt @db.Timestamptz
+
+  event      Event              @relation(fields: [eventId], references: [id])
+  staff      TrainingStaff[]
+  materials  TrainingMaterial[]
+  questions  TrainingQuestion[]
+  ratings    TrainingRating[]
+  attendance Attendance[]
+  codes      AttendanceCode[]
+  changes    AttendanceChange[]
+
+  @@index([eventId, startsAt])
+}
+
+enum TeachingRole {
+  INSTRUCTOR
+  ASSISTANT
+}
+
+model TrainingStaff {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  trainingId  String       @db.Uuid
+  userId      String       @db.Uuid
+  role        TeachingRole
+  /// Bu eğitime özel saatlik ücret (kuruş). Boşsa kişinin, o da yoksa rolün tarifesi geçerlidir.
+  hourlyKurus Int?
+
+  training Training @relation(fields: [trainingId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id])
+  earning  Earning?
+
+  @@unique([trainingId, userId])
+  @@index([userId])
+}
+
+enum MaterialKind {
+  NOTE
+  FILE
+  LINK
+  VIDEO
+  CODE
+}
+
+model TrainingMaterial {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  trainingId  String       @db.Uuid
+  kind        MaterialKind
+  title       String
+  /// Not metni ya da bağlantı adresi
+  content     String?
+  fileId      String?      @unique @db.Uuid
+  createdById String       @db.Uuid
+  createdAt   DateTime     @default(now()) @db.Timestamptz
+
+  training  Training    @relation(fields: [trainingId], references: [id], onDelete: Cascade)
+  file      StoredFile? @relation(fields: [fileId], references: [id])
+  createdBy User        @relation(fields: [createdById], references: [id])
+
+  @@index([trainingId])
+}
+
+model TrainingQuestion {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  trainingId String   @db.Uuid
+  authorId   String   @db.Uuid
+  body       String
+  createdAt  DateTime @default(now()) @db.Timestamptz
+
+  training Training         @relation(fields: [trainingId], references: [id], onDelete: Cascade)
+  author   User             @relation(fields: [authorId], references: [id])
+  answers  TrainingAnswer[]
+
+  @@index([trainingId, createdAt])
+}
+
+model TrainingAnswer {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  questionId String   @db.Uuid
+  authorId   String   @db.Uuid
+  body       String
+  createdAt  DateTime @default(now()) @db.Timestamptz
+
+  question TrainingQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  author   User             @relation(fields: [authorId], references: [id])
+
+  @@index([questionId])
+}
+
+/// Eğitmenler ortalamayı ve yorumları görür, kimin yazdığını görmez.
+model TrainingRating {
+  trainingId String   @db.Uuid
+  userId     String   @db.Uuid
+  score      Int
+  comment    String?
+  updatedAt  DateTime @updatedAt @db.Timestamptz
+
+  training Training @relation(fields: [trainingId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id])
+
+  @@id([trainingId, userId])
+}
+
+// ───────────── Yoklama ─────────────
+
+enum AttendanceStatus {
+  PRESENT
+  LATE
+  EXCUSED
+  ABSENT
+}
+
+enum AttendanceMethod {
+  QR
+  MANUAL
+  SYSTEM
+}
+
+model Attendance {
+  id         String           @id @default(uuid(7)) @db.Uuid
+  trainingId String           @db.Uuid
+  userId     String           @db.Uuid
+  status     AttendanceStatus
+  method     AttendanceMethod
+  markedById String?          @db.Uuid
+  createdAt  DateTime         @default(now()) @db.Timestamptz
+  updatedAt  DateTime         @updatedAt @db.Timestamptz
+
+  training Training @relation(fields: [trainingId], references: [id])
+  user     User     @relation("attendee", fields: [userId], references: [id])
+  markedBy User?    @relation("marker", fields: [markedById], references: [id])
+
+  /// Mükerrer yoklamayı veritabanı da engeller
+  @@unique([trainingId, userId])
+  @@index([userId])
+}
+
+/// Her değişikliğin değişmez kaydı.
+model AttendanceChange {
+  id         String            @id @default(uuid(7)) @db.Uuid
+  trainingId String            @db.Uuid
+  userId     String            @db.Uuid
+  actorId    String?           @db.Uuid
+  before     AttendanceStatus?
+  after      AttendanceStatus
+  method     AttendanceMethod
+  reason     String?
+  createdAt  DateTime          @default(now()) @db.Timestamptz
+
+  training Training @relation(fields: [trainingId], references: [id])
+  user     User     @relation("changed", fields: [userId], references: [id])
+  actor    User?    @relation("changer", fields: [actorId], references: [id])
+
+  @@index([trainingId, createdAt])
+}
+
+/// Açık QR yoklaması. Ekrandaki kod bu gizli anahtardan 30 saniyede bir yeniden üretilir.
+model AttendanceCode {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  trainingId  String    @db.Uuid
+  secret      String
+  expiresAt   DateTime  @db.Timestamptz
+  closedAt    DateTime? @db.Timestamptz
+  createdById String    @db.Uuid
+  createdAt   DateTime  @default(now()) @db.Timestamptz
+
+  training Training @relation(fields: [trainingId], references: [id], onDelete: Cascade)
+
+  @@index([trainingId])
+}
+
+// ───────────── Hakediş ─────────────
+
+/// userId boşsa rolün genel tarifesidir. Tutarlar kuruştur; ondalık yuvarlama hatası oluşmaz.
+model PayRate {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  eventId     String       @db.Uuid
+  role        TeachingRole
+  userId      String?      @db.Uuid
+  hourlyKurus Int
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user  User? @relation(fields: [userId], references: [id])
+
+  /// Göçte NULLS NOT DISTINCT olarak kurulur
+  @@unique([eventId, role, userId], map: "pay_rate_unique")
+}
+
+enum EarningStatus {
+  PENDING // süre bildirildi, onay bekliyor
+  APPROVED // tutar kilitlendi, ödeme bekliyor
+  PAID
+}
+
+/// Onayda süre, saatlik ücret ve tutar buraya kopyalanır; tarife sonradan değişse de etkilenmez.
+model Earning {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  staffId         String        @unique @db.Uuid
+  actualMinutes   Int
+  status          EarningStatus @default(PENDING)
+  approvedMinutes Int?
+  hourlyKurus     Int?
+  amountKurus     Int?
+  approvedById    String?       @db.Uuid
+  approvedAt      DateTime?     @db.Timestamptz
+  paidAt          DateTime?     @db.Timestamptz
+  paymentNote     String?
+  createdAt       DateTime      @default(now()) @db.Timestamptz
+  updatedAt       DateTime      @updatedAt @db.Timestamptz
+
+  staff       TrainingStaff       @relation(fields: [staffId], references: [id])
+  approvedBy  User?               @relation("approver", fields: [approvedById], references: [id])
+  corrections EarningCorrection[]
+
+  @@index([status])
+}
+
+model EarningCorrection {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  earningId     String   @db.Uuid
+  beforeMinutes Int
+  beforeHourly  Int
+  beforeAmount  Int
+  afterMinutes  Int
+  afterHourly   Int
+  afterAmount   Int
+  reason        String
+  actorId       String   @db.Uuid
+  createdAt     DateTime @default(now()) @db.Timestamptz
+
+  earning Earning @relation(fields: [earningId], references: [id])
+  actor   User    @relation(fields: [actorId], references: [id])
+
+  @@index([earningId, createdAt])
+}
+
+// ───────────── Dosya, e-posta, denetim ─────────────
+
+// ───────────── Yaratıcı girdiler ─────────────
+
+enum InputKind {
+  WORD
+  COLOR
+  SENTENCE
+}
+
+/// Etkinliğin istediği girdi: "2 kavram", "2 renk", "1 cümle"
+model InputType {
+  id       String    @id @default(uuid(7)) @db.Uuid
+  eventId  String    @db.Uuid
+  kind     InputKind
+  label    String
+  count    Int
+  position Int
+
+  event   Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  entries InputEntry[]
+
+  @@index([eventId])
+}
+
+model InputEntry {
+  typeId    String   @db.Uuid
+  userId    String   @db.Uuid
+  slot      Int
+  value     String
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  type InputType @relation(fields: [typeId], references: [id])
+  user User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([typeId, userId, slot])
+  @@index([userId])
+}
+
+// ───────────── Takımlar ─────────────
+
+model Team {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  eventId    String    @db.Uuid
+  number     Int
+  name       String
+  profile    String    @default("")
+  repoUrl    String?
+  logoId     String?   @unique @db.Uuid
+  createdAt  DateTime  @default(now()) @db.Timestamptz
+  updatedAt  DateTime  @updatedAt @db.Timestamptz
+  /// Yalnızca bu takıma verilen geç teslim izni
+  lateUntil  DateTime? @db.Timestamptz
+  lateReason String?
+
+  event    Event            @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  logo     StoredFile?      @relation(fields: [logoId], references: [id])
+  members  TeamMember[]
+  tasks    TeamTask[]
+  devlogs  Devlog[]
+  supports SupportRequest[]
+  game     Game?
+
+  postTags  PostTeam[]
+  workspace WorkspaceTeam?
+  equipment EquipmentAllocation[]
+
+  @@unique([eventId, number])
+  @@unique([id, eventId])
+}
+
+/// Kişi bir etkinlikte tek takımda olabilir. Katılımcı rolü alınınca üyelik de tetikleyiciyle silinir.
+model TeamMember {
+  teamId   String   @db.Uuid
+  userId   String   @db.Uuid
+  eventId  String   @db.Uuid
+  category Category
+  joinedAt DateTime @default(now()) @db.Timestamptz
+
+  team Team @relation(fields: [teamId, eventId], references: [id, eventId], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, userId])
+  @@unique([eventId, userId])
+}
+
+enum DrawMethod {
+  BALANCED
+  RANDOM
+}
+
+/// Her oluşturma denemesi ve sonucu saklanır; değiştirilemez
+model TeamDraw {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  eventId     String     @db.Uuid
+  number      Int
+  method      DrawMethod
+  /// Takım sayısı ve dağılımı, o andaki ayarlarla
+  settings    Json
+  result      Json
+  createdById String?    @db.Uuid
+  createdAt   DateTime   @default(now()) @db.Timestamptz
+
+  event     Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  createdBy User? @relation(fields: [createdById], references: [id])
+
+  @@unique([eventId, number])
+}
+
+/// Elle yapılan taşıma ve ayrılmaların geçmişi; değiştirilemez
+model TeamChange {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  eventId    String   @db.Uuid
+  userId     String   @db.Uuid
+  actorId    String?  @db.Uuid
+  fromNumber Int?
+  toNumber   Int?
+  reason     String
+  createdAt  DateTime @default(now()) @db.Timestamptz
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user  User  @relation("teamMoved", fields: [userId], references: [id], onDelete: Cascade)
+  actor User? @relation("teamActor", fields: [actorId], references: [id])
+
+  @@index([eventId, createdAt])
+}
+
+// ───────────── Game Jam ─────────────
+
+/// Ayrı tabloda durur; etkinliği okuyan hiçbir sorgu temayı yanlışlıkla getiremez
+model JamTheme {
+  eventId     String    @id @db.Uuid
+  title       String
+  description String
+  revealAt    DateTime  @db.Timestamptz
+  /// Duyuru e-postası kuyruğa girdiği an
+  announcedAt DateTime? @db.Timestamptz
+  updatedAt   DateTime  @updatedAt @db.Timestamptz
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+}
+
+model JamExtension {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  eventId    String   @db.Uuid
+  beforeEnds DateTime @db.Timestamptz
+  afterEnds  DateTime @db.Timestamptz
+  reason     String
+  actorId    String   @db.Uuid
+  createdAt  DateTime @default(now()) @db.Timestamptz
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  actor User  @relation(fields: [actorId], references: [id])
+
+  @@index([eventId])
+}
+
+enum TaskStatus {
+  TODO
+  DOING
+  DONE
+}
+
+model TeamTask {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  teamId      String     @db.Uuid
+  title       String
+  status      TaskStatus @default(TODO)
+  assigneeId  String?    @db.Uuid
+  createdById String?    @db.Uuid
+  createdAt   DateTime   @default(now()) @db.Timestamptz
+  updatedAt   DateTime   @updatedAt @db.Timestamptz
+
+  team      Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  assignee  User? @relation("assignee", fields: [assigneeId], references: [id])
+  createdBy User? @relation("taskAuthor", fields: [createdById], references: [id])
+
+  @@index([teamId, status])
+}
+
+model Devlog {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  teamId    String   @db.Uuid
+  authorId  String   @db.Uuid
+  title     String
+  body      String
+  imageId   String?  @unique @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  team   Team        @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  author User        @relation(fields: [authorId], references: [id])
+  image  StoredFile? @relation(fields: [imageId], references: [id])
+
+  @@index([teamId, createdAt])
+}
+
+enum SupportStatus {
+  OPEN
+  CLAIMED
+  RESOLVED
+}
+
+model SupportRequest {
+  id          String        @id @default(uuid(7)) @db.Uuid
+  eventId     String        @db.Uuid
+  teamId      String        @db.Uuid
+  createdById String        @db.Uuid
+  title       String
+  body        String
+  status      SupportStatus @default(OPEN)
+  helperId    String?       @db.Uuid
+  createdAt   DateTime      @default(now()) @db.Timestamptz
+  claimedAt   DateTime?     @db.Timestamptz
+  resolvedAt  DateTime?     @db.Timestamptz
+
+  event     Event            @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  team      Team             @relation(fields: [teamId, eventId], references: [id, eventId], onDelete: Cascade)
+  createdBy User             @relation("supportAuthor", fields: [createdById], references: [id])
+  helper    User?            @relation("supportHelper", fields: [helperId], references: [id])
+  messages  SupportMessage[]
+
+  @@index([eventId, status, createdAt])
+  @@index([teamId])
+}
+
+model SupportMessage {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  requestId String   @db.Uuid
+  authorId  String   @db.Uuid
+  body      String
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  request SupportRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  author  User           @relation(fields: [authorId], references: [id])
+
+  @@index([requestId])
+}
+
+// ───────────── Oyun teslimi ─────────────
+
+/// Takımın oyun sayfası. Son tarihten sonra içeriği tetikleyiciyle kilitlenir.
+model Game {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  teamId         String    @unique @db.Uuid
+  eventId        String    @db.Uuid
+  slug           String    @unique
+  title          String
+  description    String
+  genre          String
+  engine         String
+  technologies   String[]
+  instructions   String
+  videoUrl       String?
+  repoUrl        String?
+  coverId        String?   @unique @db.Uuid
+  /// Jüriye sunulan sürüm
+  finalVersionId String?   @unique @db.Uuid
+  /// Organizatör onayı; dolu değilse oyun herkese açık değildir
+  publishedAt    DateTime? @db.Timestamptz
+  createdAt      DateTime  @default(now()) @db.Timestamptz
+  updatedAt      DateTime  @updatedAt @db.Timestamptz
+
+  team         Team          @relation(fields: [teamId, eventId], references: [id, eventId], onDelete: Restrict)
+  event        Event         @relation(fields: [eventId], references: [id])
+  cover        StoredFile?   @relation(fields: [coverId], references: [id])
+  finalVersion GameVersion?  @relation("final", fields: [finalVersionId], references: [id])
+  versions     GameVersion[] @relation("versions")
+  shots        GameShot[]
+  credits      GameCredit[]
+  reviews      JuryReview[]
+  votes        Vote[]
+  result       GameResult?
+  awards       AwardWinner[]
+  picks        Award[]
+
+  @@unique([id, eventId])
+  @@unique([teamId, eventId])
+  @@index([eventId, publishedAt])
+}
+
+model GameShot {
+  id     String @id @default(uuid(7)) @db.Uuid
+  gameId String @db.Uuid
+  fileId String @unique @db.Uuid
+
+  game Game       @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  file StoredFile @relation(fields: [fileId], references: [id])
+
+  @@index([gameId])
+}
+
+/// Kimin ne yaptığı. Ad o anki hâliyle saklanır; kişi sonradan ayrılsa da emeği görünür.
+model GameCredit {
+  gameId String @db.Uuid
+  userId String @db.Uuid
+  name   String
+  duty   String
+
+  game Game @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id])
+
+  @@id([gameId, userId])
+}
+
+/// Her teslim ayrı satırdır; değiştirilemez, silinemez
+model GameVersion {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  gameId        String   @db.Uuid
+  number        Int
+  notes         String
+  fileId        String?  @unique @db.Uuid
+  downloadUrl   String?
+  /// Paketin içinde index.html var, tarayıcıda oynanabilir
+  playable      Boolean  @default(false)
+  /// Teslim anındaki oyun sayfası
+  snapshot      Json
+  submittedById String   @db.Uuid
+  submittedAt   DateTime @default(now()) @db.Timestamptz
+
+  game        Game        @relation("versions", fields: [gameId], references: [id], onDelete: Restrict)
+  finalOf     Game?       @relation("final")
+  file        StoredFile? @relation(fields: [fileId], references: [id])
+  submittedBy User        @relation(fields: [submittedById], references: [id])
+  assets      GameAsset[]
+
+  @@unique([gameId, number])
+}
+
+/// Tarayıcıda oynanan sürümün paketten çıkarılmış dosyaları
+model GameAsset {
+  versionId  String @db.Uuid
+  path       String
+  storageKey String @unique
+  size       Int
+
+  version GameVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+
+  @@id([versionId, path])
+}
+
+// ───────────── Jüri, oylama ve sonuçlar ─────────────
+
+enum TieRule {
+  CRITERIA
+  VOTES
+  SHARED
+}
+
+model JuryCriterion {
+  id       String  @id @default(uuid(7)) @db.Uuid
+  eventId  String  @db.Uuid
+  label    String
+  help     String?
+  min      Int
+  max      Int
+  weight   Int
+  position Int
+
+  event  Event       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  scores JuryScore[]
+  awards Award[]
+
+  @@index([eventId])
+}
+
+enum JuryStatus {
+  DRAFT
+  SUBMITTED
+}
+
+/// Onaylanınca (SUBMITTED) tetikleyiciyle kilitlenir
+model JuryReview {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  gameId      String     @db.Uuid
+  judgeId     String     @db.Uuid
+  status      JuryStatus @default(DRAFT)
+  feedback    String     @default("")
+  submittedAt DateTime?  @db.Timestamptz
+  updatedAt   DateTime   @updatedAt @db.Timestamptz
+
+  game   Game        @relation(fields: [gameId], references: [id], onDelete: Restrict)
+  judge  User        @relation(fields: [judgeId], references: [id])
+  scores JuryScore[]
+
+  @@unique([gameId, judgeId])
+  @@index([judgeId])
+}
+
+model JuryScore {
+  reviewId    String @db.Uuid
+  criterionId String @db.Uuid
+  value       Int
+
+  review    JuryReview    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  criterion JuryCriterion @relation(fields: [criterionId], references: [id], onDelete: Restrict)
+
+  @@id([reviewId, criterionId])
+}
+
+/// Bir hesap bir etkinlikte tek oy verir; birincil anahtar eşzamanlı isteklerde de bunu korur
+model Vote {
+  eventId    String    @db.Uuid
+  voterId    String    @db.Uuid
+  gameId     String    @db.Uuid
+  /// Aynı ağdan gelen yığılmayı göstermek için; adresin kendisi saklanmaz
+  ipHash     String
+  createdAt  DateTime  @default(now()) @db.Timestamptz
+  voidedAt   DateTime? @db.Timestamptz
+  voidReason String?
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  voter User  @relation(fields: [voterId], references: [id], onDelete: Cascade)
+  game  Game  @relation(fields: [gameId, eventId], references: [id, eventId], onDelete: Restrict)
+
+  @@id([eventId, voterId])
+  @@index([gameId])
+}
+
+/// Kesinleşen puanlar; canlı puanlardan ayrı durur
+model GameResult {
+  gameId  String  @id @db.Uuid
+  eventId String  @db.Uuid
+  score   Decimal @db.Decimal(5, 2)
+  rank    Int
+  votes   Int
+  judges  Int
+
+  game  Game  @relation(fields: [gameId], references: [id])
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, rank])
+}
+
+enum AwardKind {
+  RANK
+  CRITERION
+  PUBLIC
+  MANUAL
+}
+
+model Award {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  eventId     String    @db.Uuid
+  name        String
+  kind        AwardKind
+  place       Int?
+  criterionId String?   @db.Uuid
+  /// Yalnızca elle verilen ödülde
+  gameId      String?   @db.Uuid
+  position    Int
+
+  event        Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  criterion    JuryCriterion? @relation(fields: [criterionId], references: [id])
+  game         Game?          @relation(fields: [gameId], references: [id])
+  winners      AwardWinner[]
+  certificates Certificate[]
+
+  @@index([eventId])
+}
+
+/// Eşitlikte bir ödülün birden çok kazananı olabilir
+model AwardWinner {
+  awardId String @db.Uuid
+  gameId  String @db.Uuid
+
+  award Award @relation(fields: [awardId], references: [id], onDelete: Cascade)
+  game  Game  @relation(fields: [gameId], references: [id])
+
+  @@id([awardId, gameId])
+}
+
+enum FileKind {
+  TRANSCRIPT
+  EVENT_LOGO
+  EVENT_COVER
+  MATERIAL
+  TEAM_LOGO
+  DEVLOG_IMAGE
+  GAME_COVER
+  GAME_SHOT
+  GAME_FILE
+  POST_IMAGE
+  POST_THUMB
+  POST_VIDEO
+  SPONSOR_LOGO
+}
+
+/// Dosyanın kendisi özel depodadır; adres yerine rastgele anahtar tutulur.
+model StoredFile {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  ownerId      String   @db.Uuid
+  eventId      String   @db.Uuid
+  kind         FileKind
+  storageKey   String   @unique
+  originalName String
+  mime         String
+  size         Int
+  sha256       String
+  createdAt    DateTime @default(now()) @db.Timestamptz
+
+  owner       User              @relation(fields: [ownerId], references: [id])
+  event       Event             @relation(fields: [eventId], references: [id])
+  application Application?
+  material    TrainingMaterial?
+  teamLogo    Team?
+  devlog      Devlog?
+  gameCover   Game?
+  gameShot    GameShot?
+  gameVersion GameVersion?
+  postMedia   PostMedia?        @relation("media")
+  postThumb   PostMedia?        @relation("thumb")
+  logoOf      Event[]           @relation("logo")
+  coverOf     Event[]           @relation("cover")
+  sponsor     Sponsor?
+
+  @@index([ownerId, eventId])
+}
+
+// ───────────── Duyuru ve bildirim ─────────────
+
+enum Audience {
+  APPLICANT // başvurusunu göndermiş kişiler
+  PARTICIPANT
+  INSTRUCTOR
+  ASSISTANT
+  JUDGE
+  ORGANIZER
+}
+
+/// Zamanı gelince bir kez dağıtılır. Dağıtılan metin değiştirilemez (tetikleyici), yalnızca geri çekilir.
+model Announcement {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  eventId     String     @db.Uuid
+  authorId    String     @db.Uuid
+  title       String
+  body        String
+  audience    Audience[]
+  /// Etkinliğin herkese açık sayfasında da görünür
+  onEventPage Boolean    @default(false)
+  byMail      Boolean    @default(true)
+  publishAt   DateTime   @db.Timestamptz
+  sentAt      DateTime?  @db.Timestamptz
+  withdrawnAt DateTime?  @db.Timestamptz
+  createdAt   DateTime   @default(now()) @db.Timestamptz
+
+  event         Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  author        User           @relation(fields: [authorId], references: [id])
+  notifications Notification[]
+
+  @@index([eventId, publishAt])
+  @@index([sentAt, publishAt])
+}
+
+model Notification {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  userId         String    @db.Uuid
+  eventId        String?   @db.Uuid
+  announcementId String?   @db.Uuid
+  /// Aynı olay aynı kişiye ikinci kez bildirilmez
+  key            String
+  title          String
+  body           String
+  /// Site içi adres; dış adres yazılamaz (CHECK)
+  path           String?
+  readAt         DateTime? @db.Timestamptz
+  createdAt      DateTime  @default(now()) @db.Timestamptz
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event        Event?        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  announcement Announcement? @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@index([userId, createdAt])
+  @@index([announcementId])
+}
+
+/// Yalnızca değiştirilen metinler saklanır; satır yoksa src/modules/notify/templates.ts geçerlidir.
+model MailTemplate {
+  eventId     String   @db.Uuid
+  key         String
+  subject     String
+  body        String
+  updatedById String   @db.Uuid
+  updatedAt   DateTime @updatedAt @db.Timestamptz
+
+  event     Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  updatedBy User  @relation(fields: [updatedById], references: [id])
+
+  @@id([eventId, key])
+}
+
+// ───────────── Paylaşımlar ─────────────
+
+model Album {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  eventId   String   @db.Uuid
+  title     String
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  event Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  posts Post[]
+
+  @@unique([eventId, title])
+  /// Paylaşım başka etkinliğin albümüne giremesin diye
+  @@unique([id, eventId])
+}
+
+enum Visibility {
+  EVENT
+  PUBLIC
+}
+
+enum PostStatus {
+  VISIBLE
+  REVIEW // bildirim üzerine gizlendi, karar bekliyor
+  HIDDEN // organizatör kaldırdı
+}
+
+model Post {
+  id         String     @id @default(uuid(7)) @db.Uuid
+  eventId    String     @db.Uuid
+  authorId   String     @db.Uuid
+  albumId    String?    @db.Uuid
+  caption    String
+  videoUrl   String?
+  visibility Visibility @default(EVENT)
+  status     PostStatus @default(VISIBLE)
+  /// Herkese açık paylaşım bu dolmadan dışarıda görünmez
+  approvedAt DateTime?  @db.Timestamptz
+  /// Organizatör inceleyip sorun görmediyse yeni bildirimler kendiliğinden gizlemez
+  clearedAt  DateTime?  @db.Timestamptz
+  statusNote String?
+  createdAt  DateTime   @default(now()) @db.Timestamptz
+
+  event    Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  author   User          @relation(fields: [authorId], references: [id])
+  album    Album?        @relation(fields: [albumId, eventId], references: [id, eventId], onDelete: NoAction)
+  media    PostMedia[]
+  people   PostPerson[]
+  teams    PostTeam[]
+  likes    PostLike[]
+  comments PostComment[]
+  reports  PostReport[]
+
+  @@index([eventId, status, createdAt])
+  @@index([albumId])
+  @@index([authorId])
+}
+
+enum MediaKind {
+  IMAGE
+  VIDEO
+}
+
+model PostMedia {
+  id       String    @id @default(uuid(7)) @db.Uuid
+  postId   String    @db.Uuid
+  position Int
+  kind     MediaKind
+  fileId   String    @unique @db.Uuid
+  /// Akışta ve duvarda önce küçük sürüm yüklenir
+  thumbId  String?   @unique @db.Uuid
+  width    Int?
+  height   Int?
+
+  post  Post        @relation(fields: [postId], references: [id], onDelete: Cascade)
+  file  StoredFile  @relation("media", fields: [fileId], references: [id])
+  thumb StoredFile? @relation("thumb", fields: [thumbId], references: [id])
+
+  @@unique([postId, position])
+}
+
+model PostPerson {
+  postId String @db.Uuid
+  userId String @db.Uuid
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([postId, userId])
+  @@index([userId])
+}
+
+model PostTeam {
+  postId String @db.Uuid
+  teamId String @db.Uuid
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@id([postId, teamId])
+  @@index([teamId])
+}
+
+/// Birincil anahtar aynı kişinin ikinci beğenisini engeller.
+model PostLike {
+  postId    String   @db.Uuid
+  userId    String   @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([postId, userId])
+  @@index([userId])
+}
+
+model PostComment {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  postId    String    @db.Uuid
+  authorId  String    @db.Uuid
+  body      String
+  hiddenAt  DateTime? @db.Timestamptz
+  createdAt DateTime  @default(now()) @db.Timestamptz
+
+  post    Post         @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author  User         @relation(fields: [authorId], references: [id])
+  reports PostReport[]
+
+  @@index([postId, createdAt])
+}
+
+enum ReportReason {
+  PRIVACY
+  OFFENSIVE
+  SPAM
+  OTHER
+}
+
+/// commentId doluysa yorum, boşsa paylaşımın kendisi bildirilmiştir.
+model PostReport {
+  id           String       @id @default(uuid(7)) @db.Uuid
+  postId       String       @db.Uuid
+  commentId    String?      @db.Uuid
+  reporterId   String       @db.Uuid
+  reason       ReportReason
+  note         String?
+  createdAt    DateTime     @default(now()) @db.Timestamptz
+  resolvedAt   DateTime?    @db.Timestamptz
+  resolvedById String?      @db.Uuid
+
+  post     Post         @relation(fields: [postId], references: [id], onDelete: Cascade)
+  comment  PostComment? @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  reporter User         @relation("reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  resolver User?        @relation("resolver", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  /// Göçte NULLS NOT DISTINCT: aynı kişi aynı içeriği bir kez bildirir
+  @@unique([postId, commentId, reporterId], map: "post_report_unique")
+  @@index([resolvedAt])
+}
+
+enum EmailStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+}
+
+/// İşlemle aynı transaction'da yazılır, sonra gönderilir (outbox).
+/// dedupeKey aynı bildirimin ikinci kez oluşmasını veritabanında engeller.
+model EmailOutbox {
+  id        String      @id @default(uuid(7)) @db.Uuid
+  /// Organizatör kendi etkinliğinin e-posta durumunu izleyebilsin diye
+  eventId   String?     @db.Uuid
+  dedupeKey String      @unique
+  recipient String
+  subject   String
+  body      String
+  status    EmailStatus @default(PENDING)
+  attempts  Int         @default(0)
+  lastError String?
+  nextTryAt DateTime    @default(now()) @db.Timestamptz
+  sentAt    DateTime?   @db.Timestamptz
+  createdAt DateTime    @default(now()) @db.Timestamptz
+
+  event Event? @relation(fields: [eventId], references: [id], onDelete: SetNull)
+
+  @@index([status, nextTryAt])
+  @@index([eventId, status])
+}
+
+model AuditLog {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  actorId   String?  @db.Uuid
+  eventId   String?  @db.Uuid
+  action    String
+  entity    String
+  entityId  String
+  data      Json?
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  actor User?  @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  event Event? @relation(fields: [eventId], references: [id], onDelete: SetNull)
+
+  @@index([entity, entityId])
+  @@index([eventId, createdAt])
+}
+
+// ── Belgeler ──
+
+enum CertificateKind {
+  PARTICIPANT
+  INSTRUCTOR
+  ASSISTANT
+  JUDGE
+  AWARD
+}
+
+/// Etkinliğe özel metin ve koşullar. Satır yoksa koddaki varsayılan geçerlidir.
+model CertificateTemplate {
+  eventId     String          @db.Uuid
+  kind        CertificateKind
+  enabled     Boolean         @default(true)
+  title       String
+  body        String
+  /// Katılımcı: etkinliğin devam koşulunu sağlamalı
+  needsAttend Boolean         @default(false)
+  /// Katılımcı: takımı oyun teslim etmeli
+  needsGame   Boolean         @default(false)
+  /// Eğitmen: verdiği eğitim, jüri: onayladığı değerlendirme olmalı
+  needsWork   Boolean         @default(false)
+  updatedAt   DateTime        @updatedAt @db.Timestamptz
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, kind])
+}
+
+model CertificateSigner {
+  eventId  String @db.Uuid
+  position Int
+  name     String
+  title    String
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, position])
+}
+
+/// Verildiği andaki hâliyle saklanır; ad, şablon ya da etkinlik sonradan değişse de belge değişmez.
+/// Tetikleyici yalnızca bir kez iptale izin verir, silmeye izin vermez.
+model Certificate {
+  id           String          @id @default(uuid(7)) @db.Uuid
+  /// Tahmin edilemeyen, belgeye basılan numara
+  number       String          @unique
+  eventId      String          @db.Uuid
+  userId       String          @db.Uuid
+  kind         CertificateKind
+  awardId      String?         @db.Uuid
+  personName   String
+  eventName    String
+  title        String
+  body         String
+  accent       String
+  signers      Json
+  issuedAt     DateTime        @default(now()) @db.Timestamptz
+  /// Boşsa sistem vermiştir
+  issuedById   String?         @db.Uuid
+  revokedAt    DateTime?       @db.Timestamptz
+  revokedById  String?         @db.Uuid
+  revokeReason String?
+
+  event     Event  @relation(fields: [eventId], references: [id])
+  user      User   @relation("certificateOwner", fields: [userId], references: [id])
+  award     Award? @relation(fields: [awardId], references: [id])
+  issuedBy  User?  @relation("certificateIssuer", fields: [issuedById], references: [id])
+  revokedBy User?  @relation("certificateRevoker", fields: [revokedById], references: [id])
+
+  /// Göçte: iptal edilmemiş aynı belge ikinci kez verilemez (kısmi benzersiz indeks)
+  @@index([eventId, kind])
+  @@index([userId])
+}
+
+// ── Sponsor ve bütçe ──
+
+/// Sponsor kategorisi (ana sponsor, altın…); sıra, sayfadaki sırayı ve logo boyunu belirler
+model SponsorTier {
+  id       String @id @default(uuid(7)) @db.Uuid
+  eventId  String @db.Uuid
+  name     String
+  position Int
+
+  event    Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  sponsors Sponsor[]
+
+  @@unique([eventId, name])
+  @@unique([id, eventId])
+}
+
+model Sponsor {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  eventId   String   @db.Uuid
+  tierId    String   @db.Uuid
+  name      String
+  url       String?
+  logoId    String?  @unique @db.Uuid
+  /// Kapalıysa etkinlik sayfasında görünmez
+  visible   Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  event    Event            @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  tier     SponsorTier      @relation(fields: [tierId, eventId], references: [id, eventId], onDelete: NoAction)
+  logo     StoredFile?      @relation(fields: [logoId], references: [id])
+  supports SponsorSupport[]
+
+  @@unique([eventId, name])
+}
+
+enum SupportKind {
+  CASH
+  IN_KIND
+}
+
+/// Nakdî destek teslim alınınca bütçede gelir olur; ayni destek yalnızca değeriyle raporlanır
+model SponsorSupport {
+  id          String      @id @default(uuid(7)) @db.Uuid
+  sponsorId   String      @db.Uuid
+  kind        SupportKind
+  description String
+  /// Aynide tahminî değer; bilinmiyorsa boş
+  amountKurus Int?
+  receivedAt  DateTime?   @db.Timestamptz
+  createdAt   DateTime    @default(now()) @db.Timestamptz
+
+  sponsor Sponsor @relation(fields: [sponsorId], references: [id], onDelete: Cascade)
+
+  @@index([sponsorId])
+}
+
+enum BudgetKind {
+  INCOME
+  EXPENSE
+}
+
+model BudgetCategory {
+  id           String     @id @default(uuid(7)) @db.Uuid
+  eventId      String     @db.Uuid
+  kind         BudgetKind
+  name         String
+  plannedKurus Int        @default(0)
+  position     Int
+
+  event   Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  entries BudgetEntry[]
+
+  @@unique([eventId, kind, name])
+  @@unique([id, eventId])
+}
+
+/// Gerçekleşen gelir ya da harcama. Eğitmen ücreti ve sponsor desteği buraya yazılmaz, kendi kaydından hesaplanır.
+model BudgetEntry {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  eventId     String   @db.Uuid
+  categoryId  String   @db.Uuid
+  description String
+  amountKurus Int
+  occurredAt  DateTime @db.Timestamptz
+  createdById String   @db.Uuid
+  createdAt   DateTime @default(now()) @db.Timestamptz
+
+  event     Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  category  BudgetCategory @relation(fields: [categoryId, eventId], references: [id, eventId], onDelete: NoAction)
+  createdBy User           @relation(fields: [createdById], references: [id])
+
+  @@index([eventId, occurredAt])
+}
+
+// ── Alan, ekipman, yemek ve organizatör görevleri ──
+
+model Workspace {
+  id       String @id @default(uuid(7)) @db.Uuid
+  eventId  String @db.Uuid
+  name     String
+  /// Kaç kişi çalışabilir
+  capacity Int
+  note     String @default("")
+
+  event     Event                 @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  teams     WorkspaceTeam[]
+  equipment EquipmentAllocation[]
+
+  @@unique([eventId, name])
+  @@unique([id, eventId])
+}
+
+/// Bir takımın tek çalışma alanı olur
+model WorkspaceTeam {
+  teamId      String @id @db.Uuid
+  workspaceId String @db.Uuid
+  eventId     String @db.Uuid
+
+  team      Team      @relation(fields: [teamId, eventId], references: [id, eventId], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId, eventId], references: [id, eventId], onDelete: Cascade)
+
+  @@unique([teamId, eventId])
+  @@index([workspaceId])
+}
+
+model Equipment {
+  id       String @id @default(uuid(7)) @db.Uuid
+  eventId  String @db.Uuid
+  name     String
+  detail   String @default("")
+  quantity Int
+
+  event       Event                 @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  allocations EquipmentAllocation[]
+
+  @@unique([eventId, name])
+  @@unique([id, eventId])
+}
+
+/// Takıma ya da alana verilen ekipman. Tetikleyici, dışarıdaki toplamın eldekini aşmasını engeller.
+model EquipmentAllocation {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  eventId     String    @db.Uuid
+  equipmentId String    @db.Uuid
+  teamId      String?   @db.Uuid
+  workspaceId String?   @db.Uuid
+  quantity    Int
+  givenAt     DateTime  @default(now()) @db.Timestamptz
+  returnedAt  DateTime? @db.Timestamptz
+
+  equipment Equipment  @relation(fields: [equipmentId, eventId], references: [id, eventId], onDelete: Cascade)
+  team      Team?      @relation(fields: [teamId, eventId], references: [id, eventId], onDelete: Cascade)
+  workspace Workspace? @relation(fields: [workspaceId, eventId], references: [id, eventId], onDelete: Cascade)
+
+  @@index([equipmentId, returnedAt])
+}
+
+model Meal {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  eventId   String   @db.Uuid
+  name      String
+  menu      String   @default("")
+  location  String
+  servesAt  DateTime @db.Timestamptz
+  servings  Int
+  /// Kişi başı tahminî ücret
+  unitKurus Int      @default(0)
+  /// Yemekten sonra girilen gerçek tutar
+  paidKurus Int?
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, servesAt])
+}
+
+model EventTask {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  eventId     String     @db.Uuid
+  title       String
+  detail      String     @default("")
+  status      TaskStatus @default(TODO)
+  assigneeId  String?    @db.Uuid
+  dueAt       DateTime?  @db.Timestamptz
+  createdById String     @db.Uuid
+  createdAt   DateTime   @default(now()) @db.Timestamptz
+  updatedAt   DateTime   @updatedAt @db.Timestamptz
+
+  event     Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  assignee  User? @relation("eventTaskAssignee", fields: [assigneeId], references: [id])
+  createdBy User  @relation("eventTaskCreator", fields: [createdById], references: [id])
+
+  @@index([eventId, status])
+  @@index([assigneeId, status])
+}
