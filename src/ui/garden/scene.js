@@ -1864,7 +1864,8 @@ transformed+=transpose(mat3(instanceMatrix))*vec3(dd.x,-.35,dd.y)*pd*.55*positio
       l.rotation.x = -q * 0.5
     })
     arms.forEach((a, j) => (a.rotation.x = 0.4 + sin(t * 3 + j) * 0.12 - (s > 5 ? 0.9 * abs(sin(t * 3.4)) : 0)))
-    eyes.scale.y = t % 3.7 < 0.13 ? 0.1 : 1
+    // Kırpma sürenin sonundadır ve hareket durdurulmuşken yapılmaz; yoksa duran karede gözler kapalı kalır.
+    eyes.scale.y = !calm && t % 3.7 > 3.57 ? 0.1 : 1
     const g = s < 1 ? 0.0 : mix(0.2, 0.85, ss(1.72, 2.1, s)) + 0.4 * ss(2.6, 3.6, s)
     spr.scale.setScalar(max(g, 0.001))
     spr.rotation.z = sin(t * 2.1) * 0.1
