@@ -1,0 +1,19 @@
+# Vercel'in ücretsiz planında sık çalışan zamanlayıcı olmadığı için işleri GitHub tetikler.
+# Depo ayarlarında APP_URL (değişken) ve CRON_SECRET (gizli değer) tanımlanınca çalışır.
+name: Zamanlanmış işler
+on:
+  schedule: [{ cron: "*/10 * * * *" }]
+  workflow_dispatch:
+permissions: {}
+concurrency: zamanlayici
+jobs:
+  calistir:
+    if: vars.APP_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Uygulamayı çağır
+        env: { APP_URL: "${{ vars.APP_URL }}", CRON_SECRET: "${{ secrets.CRON_SECRET }}" }
+        # Yanıtta yalnızca sayılar vardır; yine de herkese açık günlüğe yazılmaz.
+        run: >-
+          curl --fail --silent --show-error --max-time 120 --retry 2 -X POST -H "Authorization: Bearer $CRON_SECRET" "$APP_URL/api/cron" -o /dev/null

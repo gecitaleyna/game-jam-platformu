@@ -1,0 +1,39 @@
+name: Kontrol
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      db:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: gamejam, POSTGRES_PASSWORD: ci, POSTGRES_DB: gamejam }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U gamejam" --health-interval 2s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://gamejam:ci@localhost:5432/gamejam
+      TEST_DATABASE_URL: postgresql://gamejam:ci@localhost:5432/gamejam_test
+      E2E_DATABASE_URL: postgresql://gamejam:ci@localhost:5432/gamejam_e2e
+      APP_URL: http://localhost:3100
+      GAME_URL: http://oyun.localhost:3100
+      STUDENT_EMAIL_DOMAINS: ogr.balikesir.edu.tr
+      CRON_SECRET: yalnizca-test-icin-kullanilan-uzun-deger
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: psql "$DATABASE_URL" -c 'CREATE DATABASE gamejam_test' -c 'CREATE DATABASE gamejam_e2e'
+      - run: npm run db:test
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: playwright-report, path: playwright-report, retention-days: 7 }
